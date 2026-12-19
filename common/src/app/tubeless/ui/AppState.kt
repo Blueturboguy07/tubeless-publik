@@ -321,6 +321,17 @@ class AppState(val platform: Platform, val store: Store) {
         return false
     }
 
+    /**
+     * The player's down arrow: the video goes into the mini player, from full screen too. The page is left
+     * first, so a phone held sideways stays that way (Android's setFullscreen looks at the page in front).
+     */
+    fun fold() {
+        val was = fullscreen
+        fullscreen = false
+        if (current is Screen.Watch) back(hooks = false)
+        if (was) platform.setFullscreen(false)
+    }
+
     fun setFull(on: Boolean) {
         fullscreen = on
         platform.setFullscreen(on)

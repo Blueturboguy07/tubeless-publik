@@ -723,13 +723,13 @@ private fun TouchOverlay(
             drawRect(bottom, topLeft = Offset(0f, size.height - edge), size = Size(size.width, edge))
         }
     }) {
-        // top: a chevron that folds the video into the mini player (in full screen: back out of it),
+        // top: a chevron that folds the video into the mini player (in full screen too: out of it and folded),
         // the title and channel in full screen; captions and settings on the right
         Row(
             Modifier.fillMaxWidth().align(Alignment.TopStart).padding(horizontal = 4.dp, vertical = if (fullscreen) 8.dp else 0.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = { app.back(hooks = false) }) { Icon(Sym.KeyboardArrowDown.fill, tr(if (fullscreen) "Exit full screen" else "Minimize"), tint = Color.White, modifier = Modifier.size(28.dp)) }
+            IconButton(onClick = { app.fold() }) { Icon(Sym.KeyboardArrowDown.fill, tr("Minimize"), tint = Color.White, modifier = Modifier.size(28.dp)) }
             Column(Modifier.weight(1f)) {
                 if (fullscreen) {
                     val v = app.playback.video

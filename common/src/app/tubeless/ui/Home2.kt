@@ -1,5 +1,6 @@
 package app.tubeless.ui
 
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -51,6 +52,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -148,7 +151,12 @@ private fun Home2(app: AppState, items: List<Item>, loading: Boolean, onEnd: sus
     }) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val edge = if (phone) 16.dp else 28.dp
-        val cols = if (phone) 1 else ((maxWidth - edge * 2) / 320.dp).toInt().coerceAtLeast(1)
+        // a phone held sideways: slightly smaller cards, so two fit beside the side menu
+        val cols = if (phone) 1 else ((maxWidth - edge * 2) / (if (LocalSideways.current) 280.dp else 320.dp)).toInt().coerceAtLeast(1)
+        val hello = (app.platform.touch && !phone) || app.platform.tv
+        // where row r sits in the list below: after head and continue (hello, words and the heading on bigger
+        // screens) and the Shorts shelf, which a phone has behind its first row
+        KeepPlace(list, cols, rest) { r -> 2 + r + (if (hello) 1 else 0) + (if (phone) 0 else 2) + (if (phone && r == 0) 0 else 1) }
         // phones: the top card plays muted (Settings → Playback in feeds)
         if (phone && app.platform.touch) {
             val byRow = remember(rest) { rest.associateBy { "row:" + it.id } }
@@ -157,7 +165,7 @@ private fun Home2(app: AppState, items: List<Item>, loading: Boolean, onEnd: sus
         LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 32.dp)) {
             item(key = "head") { Column(Modifier.padding(horizontal = if (phone) 0.dp else edge - 12.dp)) { header() } }
             // phones: no greeting, YouTube's app opens straight on the first video (QA-CI)
-            if ((app.platform.touch && !phone) || app.platform.tv) item(key = "hello") { Greeting(app, edge) }
+            if (hello) item(key = "hello") { Greeting(app, edge) }
             item(key = "continue") { Column(Modifier.padding(start = if (phone) 0.dp else edge - 4.dp, top = 8.dp)) { ContinueRow(app, forYou = false) } }
             // the taste words as hashtags: not on a phone, where YouTube's Home goes straight to the videos
             if (!phone) item(key = "words") { Words(app, edge) }
@@ -185,6 +193,29 @@ private fun Home2(app: AppState, items: List<Item>, loading: Boolean, onEnd: sus
             if (loading) item(key = "busy") { Busy() }
         }
     }
+    }
+}
+
+/**
+ * Turning a phone changes how many videos a row holds, so the row at the top (which is all the list itself
+ * remembers) is another video: the list goes to the row with the video that was at the top.
+ */
+@Composable
+private fun KeepPlace(list: LazyListState, cols: Int, videos: List<Video>, place: (Int) -> Int) {
+    var top by rememberSaveable { mutableStateOf("") }
+    var topCols by rememberSaveable { mutableStateOf(0) }
+    val now by rememberUpdatedState(videos)
+    LaunchedEffect(cols) {
+        val at = if (topCols == 0 || topCols == cols || top.isEmpty()) -1 else now.indexOfFirst { it.id == top }
+        topCols = cols
+        if (at >= 0) list.scrollToItem(place(at / cols))
+        snapshotFlow { list.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? String }.collect { k ->
+            if (k == null) return@collect
+            val first = now.indexOfFirst { "row:" + it.id == k }
+            // still the row with that video in it (its second one, sideways): turned back, the list is exactly where it was
+            val same = first >= 0 && now.indexOfFirst { it.id == top } in first until first + cols
+            if (!same) top = if (first >= 0) now[first].id else ""
+        }
     }
 }
 

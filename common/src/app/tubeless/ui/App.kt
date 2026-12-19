@@ -45,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,6 +108,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -130,6 +132,9 @@ import coil3.request.crossfade
 
 /** true on a phone-sized touch screen: the bottom bar, edge-to-edge cards; false on tablets and desktops */
 val LocalCompact = compositionLocalOf { true }
+
+/** a phone held sideways: wide enough for the tablet layout, but only as tall as a phone is wide */
+val LocalSideways = compositionLocalOf { false }
 
 @Composable
 fun App(app: AppState) {
@@ -206,6 +211,7 @@ fun App(app: AppState) {
                         }
                         CompositionLocalProvider(
                             LocalCompact provides (app.platform.touch && maxWidth < 600.dp),
+                            LocalSideways provides (app.platform.touch && !tv && maxWidth >= 600.dp && maxHeight < 600.dp),
                             LocalDensity provides Density(d.density, d.fontScale * settings.textScale),
                         ) {
                             // first start (SHORTS-ONBOARD): the device's language on every app (no picker; English when
@@ -217,6 +223,7 @@ fun App(app: AppState) {
                                     s.copy(lang = s.lang.ifEmpty { LANGS.firstOrNull { it.first == device }?.first ?: "en" }, welcomed = s.welcomed || tv)
                                 }
                             }
+                            val kept = rememberSaveableStateHolder()
                             when {
                                 settings.lang.isEmpty() -> Box(Modifier.fillMaxSize())
                                 !settings.welcomed && !tv && app.platform.name != "web" && app.store.lib.value.subs.isEmpty() -> Welcome(app)
@@ -228,10 +235,12 @@ fun App(app: AppState) {
                                 // a phone or computer the household shares: "Who's watching?" when it opens
                                 !app.whoAsked && app.store.people.value.askOnOpen && app.store.people.value.names.size > 1 -> WhoIsWatching(app, app.store.people.value)
                                 app.fullscreen && app.current is Screen.Watch -> FullscreenWatch(app)
-                                else -> Shell(app)
+                                // full screen and picture-in-picture take the pages off the screen: each is back where it was scrolled to
+                                else -> kept.SaveableStateProvider("shell") { Shell(app) }
                             }
                             // Google's sign-in page inside the window (desktop), over everything while it is open
                             InAppSignIn(app)
+                            PendingChannel(app)
                             // desktop: a newer version is downloaded and goes in when the app quits; this small
                             // hint only offers to do it now (never a dialog, nothing has to be clicked)
                             UpdateHint(app, Modifier.align(Alignment.BottomStart))
@@ -337,6 +346,11 @@ private fun Shell(app: AppState) {
     // while scrolling down and come back scrolling up
     val autoHide = app.platform.touch && app.store.settings.state.collectAsState().value.autoHideNav
     var navShown by remember { mutableStateOf(true) }
+    // a phone held sideways: the side menu stays put, as sliding it in and out changed how many columns fit
+    // and threw the list off its place (#8); its button folds it away
+    val railStays = LocalSideways.current
+    // each page's scroll position, kept while another page is in front of it
+    val pages = rememberSaveableStateHolder()
     // the side menu folded away: a small menu button brings it back (in the top bar, or above the video)
     val railCollapsed = !compact && app.store.settings.state.collectAsState().value.railCollapsed
     val unfold = { app.store.settings.update { it.copy(railCollapsed = false) } }
@@ -391,7 +405,7 @@ private fun Shell(app: AppState) {
         Row(Modifier.fillMaxSize().padding(pad).let { if (autoHide) it.nestedScroll(navScroll) else it }) {
             // tablets: the side rail steps aside while watching, so the video gets the room
             if (web) { if (cur !is Screen.Watch && cur !is Screen.NowPlaying && !guideDrawer) DeskGuide(app, cur, mini = guideMini) }
-            else if (!compact && !(cur is Screen.Watch && app.platform.touch) && !railCollapsed) AnimatedVisibility(navShown || !autoHide, enter = expandHorizontally(), exit = shrinkHorizontally()) {
+            else if (!compact && !(cur is Screen.Watch && app.platform.touch) && !railCollapsed) AnimatedVisibility(navShown || !autoHide || railStays, enter = expandHorizontally(), exit = shrinkHorizontally()) {
                 NavigationRail(
                     containerColor = MaterialTheme.colorScheme.background,
                     header = {
@@ -452,7 +466,9 @@ private fun Shell(app: AppState) {
                           // a tab: the page rises in a little, as on the web
                           else -> translationY = rest * 10.dp.toPx()
                       }
-                  }) { key(app.reload.value) {
+                  }) { key(app.reload.value) { pages.SaveableStateProvider(cur.toString()) {
+                    // a page that was left for good (not a tab, not under another page) starts at its top next time
+                    DisposableEffect(Unit) { onDispose { if (cur !in TABS && cur !in app.stack) pages.removeState(cur.toString()) } }
                     when (cur) {
                         Screen.Home -> HomeScreen(app)
                         Screen.Shorts -> ShortsScreen(app)
@@ -475,7 +491,7 @@ private fun Shell(app: AppState) {
                         is Screen.Artist -> ArtistScreen(app, cur.id, cur.name)
                         is Screen.SettingsPage -> SettingsPageScreen(app, cur.key)
                         Screen.Stats -> StatsScreen(app)
-                    } }
+                    } } }
                   }
                 }
                 // the plain one: inside a Box that sits in a Column, the Column version would be picked
