@@ -70,6 +70,26 @@ internal object HomeCache {
     var at = 0L
     /** YouTube's own Home was empty: [items] are popular videos instead (one page, nothing more to load) */
     var popular by mutableStateOf(false)
+    /** the popular videos a Refresh has already had at the top: the next one starts with others */
+    val popularShown = HashSet<String>()
+    /** every video YouTube's own Home has had since it was last loaded anew: a Refresh shows others first */
+    val shown = HashSet<String>()
+}
+
+/** how many popular videos a Refresh moves on by: more than fit on a screen */
+private const val POPULAR_STEP = 24
+
+/**
+ * The popular channels answer with nearly the same list every time, so a Refresh would only reorder what is
+ * on screen. The videos that were at the top go to the end ([shown] remembers them until all had their turn).
+ */
+internal fun popularMovedOn(got: List<Item>, before: List<Item>, shown: MutableSet<String>): List<Item> {
+    before.filterNot { it is Video && it.short }.take(POPULAR_STEP).forEach { shown += it.id }
+    if (got.count { it.id !in shown } < POPULAR_STEP) {
+        shown.clear()
+        before.filterNot { it is Video && it.short }.take(POPULAR_STEP).forEach { shown += it.id }
+    }
+    return got.sortedBy { it.id in shown }
 }
 
 /** what the chips over the home feed (drawn with the top tabs, one row) ask the feed to do */
@@ -94,17 +114,22 @@ fun HomeScreen(app: AppState) {
     var loading by remember { mutableStateOf(false) }
     var errorCode by remember { mutableStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
-    suspend fun load(more: Boolean) {
+    suspend fun load(more: Boolean, refreshed: Boolean = false) {
         if (loading) return
         loading = true; error = null
         try {
             // the popular stand-in is one page: nothing further to ask YouTube's (empty) Home for
             if (more && HomeCache.popular) return
             val skip = if (more) HomeCache.items.map { it.id }.toSet() else emptySet()
-            var got: List<Item> = app.rec.home(40, skip)
+            if (!more && !refreshed) HomeCache.shown.clear()
+            HomeCache.items.forEach { HomeCache.shown += it.id }
+            var got: List<Item> = if (refreshed) app.rec.homeAgain(HomeCache.shown) else app.rec.home(40, skip)
             // YouTube's Home came back empty (a new visitor): popular videos instead, until it has its own
             val popular = !more && got.isEmpty()
-            if (popular) got = app.rec.popular(!app.noShorts)
+            if (popular) {
+                got = app.rec.popular(!app.noShorts)
+                if (refreshed && HomeCache.popular) got = popularMovedOn(got, HomeCache.items.toList(), HomeCache.popularShown)
+            }
             if (!more) {
                 HomeCache.popular = popular
                 if (popular) E2E.log("feed_popular", "items" to got.size)
@@ -152,7 +177,7 @@ fun HomeScreen(app: AppState) {
             onEnd = { load(true) },
             hero = LocalLook.current == 1,
             // a new request to YouTube in the same session (nothing cached), the chosen chip kept
-            refresh = { while (loading) kotlinx.coroutines.delay(50); app.rec.clearCache(); load(false) },
+            refresh = { while (loading) kotlinx.coroutines.delay(50); load(false, refreshed = true) },
             header = {
                 if (HomeCache.popular) PopularNote()
                 // the chips (All, Discover, the region...) are in the one row of tabs above the page

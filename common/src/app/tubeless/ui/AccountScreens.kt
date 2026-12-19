@@ -1,5 +1,8 @@
 package app.tubeless.ui
 
+import kotlinx.coroutines.delay
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -124,12 +127,14 @@ private fun signIn(app: AppState, scope: CoroutineScope, add: Boolean = false) {
     // the app's own scope: the menu that started it closes at once (its scope would cancel the sign-in)
     cancelled = false
     signInJob = app.scope.run(app) {
-        if (Accounts.signIn(add) && Accounts.pending.value == null) {
-            // back on Home, as YouTube's app after a sign-in (Home reloads for the account: accountChanged)
-            if (app.platform.touch) app.go(Screen.Home)
-            Accounts.identity?.let { app.toast(tr("Signed in as {n}").replace("{n}", it.name)) }
-        }
+        if (Accounts.signIn(add) && Accounts.pending.value == null) signedIn(app)
     }
+}
+
+/** back on Home, as YouTube's app after a sign-in (Home reloads for the account: accountChanged) */
+private fun signedIn(app: AppState) {
+    if (app.platform.touch) app.go(Screen.Home)
+    Accounts.identity?.let { app.toast(tr("Signed in as {n}").replace("{n}", it.name)) }
 }
 
 /** where a Sign in button can open Google's sign-in in the app (not the plain website) */
@@ -214,7 +219,6 @@ fun InAppSignIn(app: AppState) {
 fun AccountButton(app: AppState) {
     val data by Accounts.state.collectAsState()
     val busy by Accounts.busy.collectAsState()
-    val pending by Accounts.pending.collectAsState()
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
     val id = data.sessions.firstOrNull { it.key == data.current }?.identity
@@ -223,7 +227,6 @@ fun AccountButton(app: AppState) {
     val browserId by Accounts.browserIdentity.collectAsState()
     LaunchedEffect(browser, app.account) { if (browser && id == null && !Accounts.tokenSession) runCatching { Accounts.loadBrowserIdentity() } }
     if (Parity.on("acctmenu") && !open) androidx.compose.runtime.LaunchedEffect(Unit) { open = true; Parity.flags.remove("acctmenu") }
-    pending?.let { ChannelPicker(app, it) }
     val inApp by Accounts.signInScreen.collectAsState()
     // the separate sign-in window (Windows, Linux): say where to look; the in-app page needs no dialog
     if (busy && !cancelled && inApp == null && signInJob?.isActive == true && Accounts.launcher !is InAppLauncherMarker) SigningInDialog()
@@ -308,8 +311,8 @@ private fun MenuLine(text: String, icon: Symbol?, onClick: () -> Unit) {
 }
 
 @Composable
-private fun IdentityLine(i: Identity, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun IdentityLine(i: Identity, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Row(modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Avatar(i.photo, i.name, 32.dp)
         Column(Modifier.padding(start = 12.dp)) {
             Text(i.name, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -318,10 +321,22 @@ private fun IdentityLine(i: Identity, onClick: () -> Unit) {
     }
 }
 
+/**
+ * A sign-in that waits for a channel to be picked. Drawn over the whole app, not by the top bar's account
+ * button: a TV and a phone have no such button, and there the sign-in was dropped without a word (#7).
+ */
+@Composable
+fun PendingChannel(app: AppState) {
+    val pending by Accounts.pending.collectAsState()
+    pending?.let { ChannelPicker(app, it) }
+}
+
 /** a Google account with several channels: which one the app acts as */
 @Composable
 private fun ChannelPicker(app: AppState, s: Session) {
-    val scope = rememberCoroutineScope()
+    // a TV: the remote starts on the first channel
+    val first = remember { FocusRequester() }
+    if (app.platform.tv) LaunchedEffect(Unit) { delay(150); runCatching { first.requestFocus() } }
     AlertDialog(
         onDismissRequest = { Accounts.cancelPending() },
         title = { Text(tr("Choose a channel")) },
@@ -329,7 +344,12 @@ private fun ChannelPicker(app: AppState, s: Session) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(tr("This Google account has more than one YouTube channel. Pick the one to use."), fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 8.dp))
-                for (i in s.identities) IdentityLine(i) { scope.run(app) { Accounts.choose(s.key, i.key) } }
+                s.identities.forEachIndexed { n, i ->
+                    // the app's own scope: picking closes this dialog, whose scope would cancel the sign-in
+                    IdentityLine(i, if (n == 0) Modifier.focusRequester(first) else Modifier) {
+                        app.scope.run(app) { Accounts.choose(s.key, i.key); signedIn(app) }
+                    }
+                }
             }
         },
         confirmButton = {},

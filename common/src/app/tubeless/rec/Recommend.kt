@@ -349,6 +349,24 @@ class Recommender(private val store: Store) {
     }
 
     /**
+     * Home again, for a Refresh. For some minutes YouTube answers with the page it gave before: then the list goes
+     * on from where it was, so the Refresh brings other videos. [shown]: what earlier Homes had; those come last.
+     */
+    suspend fun homeAgain(shown: Set<String>): List<Video> {
+        val on = accountNext
+        clearCache()
+        val got = home()
+        val (old, new) = got.partition { it.id in shown }
+        if (on == null || new.size >= old.size) return new + old
+        val first = accountNext
+        accountNext = on
+        val after = try { home(skip = shown + got.map { it.id }) } catch (e: app.tubeless.engine.YtError) { emptyList() }
+        if (after.isEmpty()) { accountNext = first; return new + old }
+        // a short page (a chip's): the ones already shown fill it up
+        return if ((new.size + after.size) * 2 >= got.size) new + after else new + after + old
+    }
+
+    /**
      * What Home shows while YouTube's own Home is empty (a new visitor, history paused): popular videos from
      * YouTube's destination channels for the region. Its Shorts go to the Shorts row ([homeShorts]) when
      * [shorts] is on; none at all when off. Hidden videos and channels stay out. Throws when YouTube can't be reached.

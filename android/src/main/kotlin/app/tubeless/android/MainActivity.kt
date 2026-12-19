@@ -194,11 +194,12 @@ class MainActivity : ComponentActivity() {
         bars(!on && !immersive)
         // a TV never turns
         if (state.platform.tv) return
-        // tablets keep whichever way they're held when leaving full screen; phones go back upright
+        // tablets keep whichever way they're held when leaving full screen; phones go back upright for the
+        // video's page, and stay as they're held when the video folded into the mini player
         val tablet = resources.configuration.smallestScreenWidthDp >= 600
         requestedOrientation = when {
             on -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            tablet -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            tablet || state.current !is Screen.Watch -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         }
     }
