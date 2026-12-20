@@ -228,6 +228,8 @@ class Playback(private val app: AppState) {
                 val v = video ?: return@collectLatest
                 if (s.videoId != v.id) return@collectLatest
                 if (s.error != null && !refreshed) { refreshed = true; refresh(v, s.positionMs); return@collectLatest }
+                // the last way there is (SABR) brought nothing at all: say why instead of the player's "Source error"
+                if (s.error != null && !playLogged && stream?.client == "WEB_SABR" && error == null) { playLogged = true; noPlay(v, null); return@collectLatest }
                 if (s.error != null && !playLogged) { playLogged = true; E2E.log("player_error", "videoId" to v.id, "message" to s.error, "client" to stream?.client) }
                 if (s.positionMs > watchedMs) watchedMs = s.positionMs
                 if (!prefetched && s.durationMs > 0 && s.positionMs > s.durationMs - 20_000 && !store.settings.value.calm) {
@@ -351,11 +353,7 @@ class Playback(private val app: AppState) {
                 // YouTube's own embedded player (WebPlayer says so on screen: ads are possible there)
                 if (app.platform.instant && (e.kind != YtError.Kind.NETWORK || e.http > 0) && video?.id == v.id) { embed(v, startSec); return@launch }
                 errorAge = e.kind == YtError.Kind.AGE
-                error = when (e.kind) {
-                    YtError.Kind.LOGIN -> tr(BOT_CHECK)
-                    YtError.Kind.AGE -> tr("This video has an age check, and YouTube only shows it to a signed-in account. You can watch it on YouTube.")
-                    else -> e.message
-                }
+                error = reason(e)
             } catch (e: Exception) {
                 if (app.platform.instant && e !is kotlinx.coroutines.CancellationException && video?.id == v.id && (e !is okio.IOException || e is app.tubeless.engine.HttpError)) { embed(v, startSec); return@launch }
                 error = e.message ?: e.toString()
@@ -365,6 +363,23 @@ class Playback(private val app: AppState) {
                     "tries" to YouTube.tries.joinToString(" / "))
             }
         }
+    }
+
+    private fun reason(e: YtError) = when (e.kind) {
+        YtError.Kind.LOGIN -> tr(BOT_CHECK)
+        YtError.Kind.AGE -> tr("This video has an age check, and YouTube only shows it to a signed-in account. You can watch it on YouTube.")
+        else -> e.message
+    }
+
+    /** [v] never started and nothing is left to try: [e] says why, else what the usual clients were told */
+    private fun noPlay(v: Video, e: YtError?) {
+        errorAge = e?.kind == YtError.Kind.AGE
+        error = when {
+            e != null -> reason(e)
+            YouTube.walled -> tr(BOT_CHECK)
+            else -> tr("This video can't be played")
+        }
+        E2E.log("play_error", "videoId" to v.id, "botWall" to (error == tr(BOT_CHECK)), "message" to error, "tries" to YouTube.tries.joinToString(" / "))
     }
 
     /** audio tracks picked by hand (the player sheet, the dub note), by video: that video keeps it when it comes back */
@@ -470,9 +485,13 @@ class Playback(private val app: AppState) {
      * does the error stay on screen. A saved copy plays from the device and isn't asked again.
      */
     private fun refresh(v: Video, atMs: Long) {
+        val sabr = stream?.client == "WEB_SABR"
         if (app.offline.stream(v.id) != null) return
         app.scope.launch {
-            val s = try { YouTube.stream(v.id) } catch (e: Exception) { return@launch }
+            val s = try { YouTube.stream(v.id) } catch (e: Exception) {
+                if (e is YtError && sabr && !playLogged && video?.id == v.id) { playLogged = true; noPlay(v, e) }
+                return@launch
+            }
             if (video?.id != v.id) return@launch
             stream = s
             start(s, atMs / 1000)

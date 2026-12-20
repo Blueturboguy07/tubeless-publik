@@ -88,6 +88,11 @@ object Sabr {
 
     private val served = HashMap<String, Served>()
     private val sessions = HashMap<String, Pair<JsonElement, Long>>()
+    private const val FIRST_MS = 30_000L
+    private const val REFUSED_MS = 15_000L
+    /** videos YouTube just sent nothing of, and when: the player's own retries fail at once instead of waiting again */
+    private val refused = HashMap<String, Long>()
+    private fun refused(id: String) = locked { refused[id]?.let { Sys.nowMs() - it < REFUSED_MS } == true }
 
     /**
      * The desktop's "front door first" (SABR before the usual clients once its page is warm): not on the iPhone,
@@ -101,7 +106,7 @@ object Sabr {
     /** the watch page's player answer (its formats play through [url] once [withHls] serves them); null when SABR can't play it */
     suspend fun prepare(id: String): JsonElement? {
         val h = host ?: return null
-        if (dir == null) return null
+        if (dir == null || refused(id)) return null
         locked { sessions[id]?.takeIf { Sys.nowMs() - it.second < 4 * 3600_000L }?.first }?.let { return it }
         val d = parse(h.prepare(id, InnerTube.hl, InnerTube.gl) ?: return null)
         locked {
@@ -264,16 +269,22 @@ object Sabr {
         t.run?.let { host?.allow(it.id, n + AHEAD) }
     }
 
-    /** waits for byte [n] on disk; a minute and a half with nothing arriving is a failure */
+    /** waits for byte [n] on disk; a minute and a half with nothing arriving is a failure, half a minute when nothing ever came */
     private fun until(t: Track, n: Long, ahead: Long = AHEAD): Boolean = t.with {
         var quiet = Sys.nowMs()
         var seen = t.size()
         while (t.onDisk(n) == 0L) {
-            if (t.failed) return@with false
+            if (t.failed || (seen == 0L && refused(t.video))) return@with false
             ensure(t, n, ahead)
             t.cond.waitUntilDate(NSDate.dateWithTimeIntervalSinceNow(5.0))
             val now = t.size()
             if (now != seen) { seen = now; quiet = Sys.nowMs() }
+            else if (now == 0L && Sys.nowMs() - quiet > FIRST_MS) {
+                // not one byte: YouTube said the video plays and then refuses it (a 403 to every request)
+                locked { refused[t.video] = Sys.nowMs(); sessions.remove(t.video) }
+                t.run?.let { end(t, it) }
+                return@with false
+            }
             else if (Sys.nowMs() - quiet > 90_000) return@with false
         }
         true

@@ -128,11 +128,14 @@ object YouTube {
 
     /** what the last video's clients answered when none played ("VISIONOS: YouTube answered 403", ...): the E2E log's play_error */
     @Volatile var tries: List<String> = emptyList()
-    private fun tried(client: String, e: YtError) { tries = tries + "$client: ${e.message}" }
+    private fun tried(client: String, e: YtError) { tries = tries + "$client: ${e.message}"; if (e.kind == YtError.Kind.LOGIN) walled = true }
+    /** one of them asked to sign in ("confirm you're not a bot") */
+    @Volatile var walled = false
+        private set
 
     /** From this device. Tries each player client until one gives playable URLs. */
     private suspend fun device(id: String): Stream {
-        tries = emptyList()
+        tries = emptyList(); walled = false
         // the front door first: the web player's own way (SABR, a real browser's token) once its page is up; it
         // starts in the background after the first video, so that one never waits for it
         if (Sabr.first && Sabr.warm) {

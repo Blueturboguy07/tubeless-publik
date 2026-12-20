@@ -55,6 +55,8 @@ object Sabr {
     private const val AHEAD = 24L shl 20
     private const val NEAR = 6L shl 20
     private const val IDLE_MS = 20 * 60_000L
+    private const val FIRST_MS = 30_000L
+    private const val REFUSED_MS = 15_000L
     private const val DISK_MAX = 2L shl 30
 
     private class Run(val id: Int, val from: Long, @Volatile var head: Long, val back: Int) {
@@ -101,6 +103,9 @@ object Sabr {
     private val sessions = ConcurrentHashMap<String, Session>()
     private val tracks = ConcurrentHashMap<String, Track>()
     private val runs = ConcurrentHashMap<Int, Track>()
+    /** videos YouTube just sent nothing of, and when: the player's own retries fail at once instead of waiting again */
+    private val refused = ConcurrentHashMap<String, Long>()
+    private fun refused(id: String) = refused[id]?.let { System.currentTimeMillis() - it < REFUSED_MS } == true
     private val runIds = AtomicInteger(0)
     @Volatile private var server: ServerSocket? = null
 
@@ -109,7 +114,7 @@ object Sabr {
     /** the watch page's player answer, its formats' addresses on this device's server; null when SABR can't play it */
     suspend fun prepare(id: String): kotlinx.serialization.json.JsonElement? {
         val h = host ?: return null
-        if (dir == null) return null
+        if (dir == null || refused(id)) return null
         sessions[id]?.takeIf { System.currentTimeMillis() - it.at < 4 * 3600_000L }?.let { return it.d }
         val text = h.prepare(id, InnerTube.hl, InnerTube.gl) ?: return null
         val d = parse(text)
@@ -201,17 +206,25 @@ object Sabr {
         t.run?.let { host?.allow(it.id, n + AHEAD) }
     }
 
-    /** waits for byte [n] to be on disk; a minute and a half with nothing arriving is a failure */
+    /** waits for byte [n] to be on disk; a minute and a half with nothing arriving is a failure, half a minute when nothing ever came */
     private fun until(t: Track, n: Long) {
         synchronized(t.lock) {
             var quiet = System.currentTimeMillis()
             var seen = t.size()
             while (t.onDisk(n) == 0L) {
-                if (t.failed) throw IOException("SABR failed")
+                if (t.failed || (seen == 0L && refused(t.video))) throw IOException("SABR failed")
                 ensure(t, n)
                 t.lock.wait(5_000)
                 val now = t.size()
                 if (now != seen) { seen = now; quiet = System.currentTimeMillis() }
+                else if (now == 0L && System.currentTimeMillis() - quiet > FIRST_MS) {
+                    // not one byte: YouTube said the video plays and then refuses it (a 403 to every request)
+                    refused.values.removeIf { System.currentTimeMillis() - it > REFUSED_MS }
+                    refused[t.video] = System.currentTimeMillis()
+                    sessions.remove(t.video)
+                    t.run?.let { end(t, it) }
+                    throw IOException("SABR refused")
+                }
                 else if (System.currentTimeMillis() - quiet > 90_000) throw IOException("SABR stalled")
             }
         }
