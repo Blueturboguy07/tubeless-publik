@@ -1,0 +1,50 @@
+# Repro of publik report 35a07db5 (Tubeless: no sound on Mac) against the published 1.0.10 DMG. Not for upstream.
+name: bugwave-repro
+on:
+  push:
+    branches: ["bugwave/**"]
+permissions:
+  contents: read
+jobs:
+  mac-sound:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: download and open the published DMG
+        env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ vars.TUBELESS_TAG || 'v1.0.10' }}" }
+        run: |
+          set -x
+          gh release download "$TAG" -R fjenn/tubeless-publik -p 'Tubeless-*-mac-universal.dmg' -D dmg
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mnt" dmg/*.dmg
+          R="$RUNNER_TEMP/mnt/Tubeless.app/Contents/app/resources"
+          echo "R=$R" >> "$GITHUB_ENV"
+          { uname -m; sw_vers; ls "$R"; for f in "$R"/*.dylib; do echo "$(basename "$f"): $(lipo -archs "$f")"; done
+            echo "--- otool -L libmpv"; otool -L "$R/libmpv.2.dylib"; } 2>&1 | tee info.log
+      - name: test media (AAC m4a and Opus, 6 s tone)
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import math, struct, wave
+          w = wave.open("tone.wav", "wb"); w.setnchannels(2); w.setsampwidth(2); w.setframerate(48000)
+          w.writeframes(b"".join(struct.pack("<hh", *(2*[int(8000*math.sin(2*math.pi*440*i/48000))])) for i in range(48000*6))); w.close()
+          PY
+          afconvert -f m4af -d aac tone.wav tone.m4a
+          afconvert -f caff -d opus tone.wav tone.caf || true
+          ls -la tone.*
+      - name: probe (no audio device on the runner)
+        run: |
+          for m in tone.m4a tone.caf; do for ao in coreaudio null; do echo "===== $m ao=$ao ($(uname -m))"; /usr/bin/python3 bugwave/mpv_probe.py "$R/libmpv.2.dylib" "$m" $ao; done; done 2>&1 | tee probe.log
+      - name: probe with a virtual output device (BlackHole)
+        continue-on-error: true
+        run: |
+          brew install --cask blackhole-2ch >/dev/null 2>&1 || brew install blackhole-2ch >/dev/null 2>&1 || true
+          sudo killall coreaudiod || true; sleep 5
+          system_profiler SPAudioDataType | head -30
+          for m in tone.m4a; do echo "===== $m ao=coreaudio with BlackHole ($(uname -m))"; /usr/bin/python3 bugwave/mpv_probe.py "$R/libmpv.2.dylib" "$m" coreaudio; done 2>&1 | tee probe-device.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "mac-sound-${{ matrix.os }}", path: "*.log" }
